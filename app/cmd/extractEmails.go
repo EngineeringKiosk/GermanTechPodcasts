@@ -11,7 +11,7 @@ import (
 	"time"
 
 	libIO "github.com/EngineeringKiosk/GermanTechPodcasts/io"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 	"github.com/spf13/cobra"
 )
 
