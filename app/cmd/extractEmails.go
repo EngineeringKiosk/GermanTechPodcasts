@@ -12,6 +12,7 @@ import (
 
 	libIO "github.com/EngineeringKiosk/GermanTechPodcasts/io"
 	"github.com/mmcdole/gofeed/v2"
+	"github.com/mmcdole/gofeed/v2/ext/itunes"
 	"github.com/spf13/cobra"
 )
 
@@ -65,10 +66,7 @@ func cmdExtractEmails(cmd *cobra.Command, args []string) error {
 	}
 	log.Printf("%d files found with extension %s in directory %s", len(jsonFiles), libIO.JSONExtension, jsonDir)
 
-	// Create RSS parser
 	client := &http.Client{Timeout: 30 * time.Second}
-	fp := gofeed.NewParser()
-	fp.Client = client
 
 	var results []EmailResult
 
@@ -95,7 +93,7 @@ func cmdExtractEmails(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
-		result := processRSSFeed(*podcastInfo, fp)
+		result := processRSSFeed(*podcastInfo, client)
 		results = append(results, result)
 	}
 
@@ -107,7 +105,25 @@ func cmdExtractEmails(cmd *cobra.Command, args []string) error {
 	}
 }
 
-func processRSSFeed(podcast PodcastInformation, fp *gofeed.Parser) EmailResult {
+// fetchFeed downloads and parses the feed at url. The original RSS document is
+// kept, because managingEditor and webMaster are not part of gofeed.Feed.
+func fetchFeed(client *http.Client, url string) (*gofeed.Feed, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Gofeed/2")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	return gofeed.ParseResponse(resp, gofeed.WithKeepSource())
+}
+
+func processRSSFeed(podcast PodcastInformation, client *http.Client) EmailResult {
 	result := EmailResult{
 		PodcastName: podcast.Name,
 		RSSFeed:     podcast.RSSFeed,
@@ -116,7 +132,7 @@ func processRSSFeed(podcast PodcastInformation, fp *gofeed.Parser) EmailResult {
 
 	log.Printf("Parsing RSS feed for %s: %s", podcast.Name, podcast.RSSFeed)
 
-	feed, err := fp.ParseURL(podcast.RSSFeed)
+	feed, err := fetchFeed(client, podcast.RSSFeed)
 	if err != nil {
 		result.Error = err.Error()
 		log.Printf("Error parsing RSS feed for %s: %v", podcast.Name, err)
@@ -127,24 +143,13 @@ func processRSSFeed(podcast PodcastInformation, fp *gofeed.Parser) EmailResult {
 	emails := make(map[string]bool)
 	authors := make(map[string]AuthorInfo) // Use email as key to avoid duplicates
 
-	// Check managingEditor and webMaster fields (available in custom fields for RSS)
-	if managingEditor, ok := feed.Custom["managingEditor"]; ok {
-		addEmailsFromText(managingEditor, emails)
-	}
-	if webMaster, ok := feed.Custom["webMaster"]; ok {
-		addEmailsFromText(webMaster, emails)
+	// Check managingEditor and webMaster fields (only available in RSS)
+	if rssFeed, ok := feed.RSS(); ok {
+		addEmailsFromText(rssFeed.ManagingEditor, emails)
+		addEmailsFromText(rssFeed.WebMaster, emails)
 	}
 
 	// Check author fields
-	if feed.Author != nil {
-		if feed.Author.Email != "" {
-			emails[feed.Author.Email] = true
-			authors[feed.Author.Email] = AuthorInfo{
-				Name:  feed.Author.Name,
-				Email: feed.Author.Email,
-			}
-		}
-	}
 	for _, author := range feed.Authors {
 		if author.Email != "" {
 			emails[author.Email] = true
@@ -161,16 +166,16 @@ func processRSSFeed(podcast PodcastInformation, fp *gofeed.Parser) EmailResult {
 	}
 
 	// Check iTunes fields
-	if feed.ITunesExt != nil {
-		if feed.ITunesExt.Owner != nil && feed.ITunesExt.Owner.Email != "" {
-			emails[feed.ITunesExt.Owner.Email] = true
-			authors[feed.ITunesExt.Owner.Email] = AuthorInfo{
-				Name:  feed.ITunesExt.Owner.Name,
-				Email: feed.ITunesExt.Owner.Email,
+	if show, ok := itunes.DecodeFeed(feed.Extensions); ok {
+		if show.Owner.Email != "" {
+			emails[show.Owner.Email] = true
+			authors[show.Owner.Email] = AuthorInfo{
+				Name:  show.Owner.Name,
+				Email: show.Owner.Email,
 			}
 		}
-		if feed.ITunesExt.Author != "" {
-			addEmailsFromText(feed.ITunesExt.Author, emails)
+		if show.Author != "" {
+			addEmailsFromText(show.Author, emails)
 		}
 	}
 
@@ -183,13 +188,6 @@ func processRSSFeed(podcast PodcastInformation, fp *gofeed.Parser) EmailResult {
 	for i := 0; i < episodesToCheck; i++ {
 		item := feed.Items[i]
 
-		if item.Author != nil && item.Author.Email != "" {
-			emails[item.Author.Email] = true
-			authors[item.Author.Email] = AuthorInfo{
-				Name:  item.Author.Name,
-				Email: item.Author.Email,
-			}
-		}
 		for _, author := range item.Authors {
 			if author.Email != "" {
 				emails[author.Email] = true
