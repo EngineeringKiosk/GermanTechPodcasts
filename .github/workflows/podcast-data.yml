@@ -86,7 +86,7 @@ jobs:
           exit 1
 
       - name: Trigger webpage to sync
-        uses: peter-evans/repository-dispatch@v4.0.1
+        uses: peter-evans/repository-dispatch@v4.0.2
         with:
           token: ${{ secrets.REPOSITORY_DISPATCH_TOKEN }}
           repository: EngineeringKiosk/webpage
